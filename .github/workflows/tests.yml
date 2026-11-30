@@ -1,0 +1,160 @@
+name: tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      env:
+        description: "Environment to run tests against"
+        required: true
+        default: "testing"
+        type: choice
+        options:
+          - testing
+          - staging
+      suite:
+        description: "Which test suite to run"
+        required: true
+        default: "smoke"
+        type: choice
+        options:
+          - smoke
+          - all
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+
+    env:
+      RUN_ENV: ${{ github.event.inputs.env }}
+      RUN_SUITE: ${{ github.event.inputs.suite }}
+
+      # --- TESTING secrets ---
+      TESTING_API_BASE_URL: ${{ secrets.TESTING_API_BASE_URL }}
+      TESTING_UI_BASE_URL: ${{ secrets.TESTING_UI_BASE_URL }}
+      TESTING_MAIN_EMAIL: ${{ secrets.TESTING_MAIN_EMAIL }}
+      TESTING_MAIN_PASSWORD: ${{ secrets.TESTING_MAIN_PASSWORD }}
+      TESTING_MAIN_NAME: ${{ secrets.TESTING_MAIN_NAME }}
+      TESTING_MAIN_USER_ID: ${{ secrets.TESTING_MAIN_USER_ID }}
+      TESTING_MAIN_CODE: ${{ secrets.TESTING_MAIN_CODE }}
+      TESTING_TARGET_EMAIL: ${{ secrets.TESTING_TARGET_EMAIL }}
+      TESTING_TARGET_PASSWORD: ${{ secrets.TESTING_TARGET_PASSWORD }}
+      TESTING_TARGET_NAME: ${{ secrets.TESTING_TARGET_NAME }}
+      TESTING_TARGET_USER_ID: ${{ secrets.TESTING_TARGET_USER_ID }}
+      TESTING_DEPOSIT_ADDRESS: ${{ secrets.TESTING_DEPOSIT_ADDRESS }}
+      MFA_TOTP_SECRET_TESTING: ${{ secrets.MFA_TOTP_SECRET_TESTING }}
+
+      # --- STAGING secrets ---
+      STAGING_API_BASE_URL: ${{ secrets.STAGING_API_BASE_URL }}
+      STAGING_UI_BASE_URL: ${{ secrets.STAGING_UI_BASE_URL }}
+      STAGING_MAIN_EMAIL: ${{ secrets.STAGING_MAIN_EMAIL }}
+      STAGING_MAIN_PASSWORD: ${{ secrets.STAGING_MAIN_PASSWORD }}
+      STAGING_MAIN_NAME: ${{ secrets.STAGING_MAIN_NAME }}
+      STAGING_MAIN_USER_ID: ${{ secrets.STAGING_MAIN_USER_ID }}
+      STAGING_MAIN_CODE: ${{ secrets.STAGING_MAIN_CODE }}
+      STAGING_TARGET_EMAIL: ${{ secrets.STAGING_TARGET_EMAIL }}
+      STAGING_TARGET_PASSWORD: ${{ secrets.STAGING_TARGET_PASSWORD }}
+      STAGING_TARGET_NAME: ${{ secrets.STAGING_TARGET_NAME }}
+      STAGING_TARGET_USER_ID: ${{ secrets.STAGING_TARGET_USER_ID }}
+      STAGING_DEPOSIT_ADDRESS: ${{ secrets.STAGING_DEPOSIT_ADDRESS }}
+      MFA_TOTP_SECRET_STAGING: ${{ secrets.MFA_TOTP_SECRET_STAGING }}
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      # --- ✅ VPN: OpenVPN connect using OVPN_CONFIG secret ---
+      - name: Install OpenVPN
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openvpn iproute2
+
+      - name: Write VPN config
+        run: |
+          echo "${{ secrets.OVPN_CONFIG }}" > vpn.ovpn
+          chmod 600 vpn.ovpn
+
+      - name: Connect VPN
+        shell: bash
+        run: |
+          sudo openvpn --config vpn.ovpn --daemon --log openvpn.log
+
+          echo "Waiting for VPN tunnel..."
+          for i in {1..30}; do
+            if ip a | grep -q "tun0"; then
+              echo "VPN tunnel is up"
+              break
+            fi
+            sleep 1
+          done
+
+          if ! ip a | grep -q "tun0"; then
+            echo "VPN tunnel did not come up."
+            tail -200 openvpn.log || true
+            exit 1
+          fi
+      # --- ✅ end VPN ---
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Install Playwright browsers
+        run: |
+          python -m playwright install --with-deps
+
+      - name: Run pytest (collect allure results)
+        run: |
+          echo "ENV: $RUN_ENV"
+          echo "SUITE: $RUN_SUITE"
+
+          if [ "$RUN_SUITE" = "smoke" ]; then
+            pytest -q --env="$RUN_ENV" -m smoke --alluredir=allure-results
+          else
+            pytest -q --env="$RUN_ENV" --alluredir=allure-results
+          fi
+
+            # ✅ Install Allure CLI (npm)
+      - name: Install Allure CLI
+        if: always()
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nodejs npm
+          sudo npm install -g allure-commandline
+          allure --version
+
+      # ✅ Generate Allure HTML report from allure-results
+      - name: Generate Allure HTML report
+        if: always()
+        run: |
+          if [ -d "allure-results" ]; then
+            allure generate allure-results --clean -o allure-report
+          else
+            echo "allure-results folder not found — skipping report generation"
+          fi
+
+      # ✅ Upload Allure HTML report (this is what you OPEN locally)
+      - name: Upload Allure report (HTML)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: allure-report-${{ env.RUN_ENV }}-${{ env.RUN_SUITE }}
+          path: allure-report
+          if-no-files-found: ignore
+
+      # ⛔ OPTIONAL: Upload raw allure results (NOT needed for viewing)
+      # Uncomment if you want to regenerate reports locally or use Jenkins/TestOps
+      #
+      # - name: Upload raw allure results
+      #   if: always()
+      #   uses: actions/upload-artifact@v4
+      #   with:
+      #     name: allure-results-${{ env.RUN_ENV }}-${{ env.RUN_SUITE }}
+      #     path: allure-results
+      #     if-no-files-found: ignore

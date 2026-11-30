@@ -1,0 +1,33 @@
+# Python
+venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+
+# Playwright
+.playwright/
+node_modules/
+
+# Allure
+allure-results/
+allure-report/
+
+# Coverage
+.coverage
+htmlcov/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# OS
+.DS_Store
+
+# Logs
+*.log
+
+#auth state
+.playwright/.auth/
